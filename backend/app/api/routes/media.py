@@ -1,6 +1,6 @@
 """Image/audio intake and Nexus media processing endpoints."""
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -13,8 +13,9 @@ from app.schemas.media import (
 )
 from app.services.media_service import (
     MediaProcessingError, analyze_image_with_nexus, get_media_asset,
-    resolve_storage_key, save_media_report, transcribe_audio_with_nexus,
+    read_media_bytes, resolve_storage_key, save_media_report, transcribe_audio_with_nexus,
 )
+from app.services import storage_service
 from app.services.report_service import get_report
 from app.services.normalization_service import NormalizationError, normalize_report
 
@@ -142,10 +143,21 @@ def download_media_content(asset_id: int, db: Session = Depends(get_db)):
     asset = db.get(MediaAsset, asset_id)
     if asset is None:
         raise HTTPException(status_code=404, detail="Media asset not found")
+    if not storage_service.is_s3_backend():
+        try:
+            path = resolve_storage_key(asset.storage_key)
+        except MediaProcessingError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Stored media file is missing")
+        return FileResponse(path, media_type=asset.mime_type, filename=asset.original_filename)
     try:
-        path = resolve_storage_key(asset.storage_key)
+        data = read_media_bytes(asset.storage_key)
     except MediaProcessingError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="Stored media file is missing")
-    return FileResponse(path, media_type=asset.mime_type, filename=asset.original_filename)
+    safe_name = asset.original_filename.replace('"', "")
+    return Response(
+        content=data,
+        media_type=asset.mime_type,
+        headers={"Content-Disposition": f'inline; filename="{safe_name}"'},
+    )

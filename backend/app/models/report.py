@@ -6,8 +6,7 @@ canonical incident; duplicate reports are not deleted.
 from datetime import datetime, timezone
 from enum import Enum
 
-from sqlalchemy import DateTime, Enum as SAEnum, Index, Integer, String, Text
-from sqlalchemy.dialects.mysql import JSON
+from sqlalchemy import DateTime, Enum as SAEnum, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base

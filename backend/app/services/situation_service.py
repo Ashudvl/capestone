@@ -19,6 +19,7 @@ from app.models.resource import (
     Resource, ResourceAssignment, ResourceStatus,
 )
 from app.services.media_service import MediaProcessingError, media_root, resolve_storage_key
+from app.services import storage_service
 
 
 class SituationServiceError(RuntimeError):
@@ -313,12 +314,7 @@ def create_audio_briefing(db: Session, summary: SituationSummary) -> AudioBriefi
     if not isinstance(audio_bytes, bytes) or not audio_bytes:
         raise SituationServiceError("Nexus text-to-speech returned an empty audio file")
     storage_key = f"generated/{uuid4().hex}.wav"
-    root = media_root()
-    destination = (root / storage_key).resolve()
-    if root not in destination.parents:
-        raise SituationServiceError("Invalid audio storage path")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(audio_bytes)
+    storage_service.put_bytes(storage_key, audio_bytes, content_type="audio/wav")
     artifact = AudioBriefingArtifact(
         summary_id=summary.id,
         storage_key=storage_key,
@@ -336,7 +332,7 @@ def create_audio_briefing(db: Session, summary: SituationSummary) -> AudioBriefi
         return artifact
     except Exception:
         db.rollback()
-        destination.unlink(missing_ok=True)
+        storage_service.delete_object(storage_key)
         raise
 
 
@@ -356,6 +352,13 @@ def get_audio_path(artifact: AudioBriefingArtifact) -> Path:
     if not path.is_file():
         raise SituationServiceError("Generated audio file is missing from storage")
     return path
+
+
+def get_audio_bytes(artifact: AudioBriefingArtifact) -> bytes:
+    try:
+        return storage_service.get_bytes(artifact.storage_key)
+    except storage_service.StorageError as exc:
+        raise SituationServiceError(str(exc)) from exc
 
 
 def create_shift_handover(

@@ -19,6 +19,7 @@ from app.models.report import Report, ReportSourceType, ReportStatus
 from app.schemas.media import ImageAnalysisExtraction
 from app.services.nexus_service import _extract_json_object
 from app.services.priority_service import calculate_priority
+from app.services import storage_service
 
 
 class MediaProcessingError(RuntimeError):
@@ -43,11 +44,7 @@ AUDIO_SIGNATURES = {
 
 
 def media_root() -> Path:
-    root = Path(settings.media_storage_dir).expanduser()
-    if not root.is_absolute():
-        root = Path.cwd() / root
-    root.mkdir(parents=True, exist_ok=True)
-    return root.resolve()
+    return storage_service.local_media_root()
 
 
 def _safe_original_name(filename: str | None, extension: str) -> str:
@@ -87,12 +84,7 @@ def save_media_report(
     extension = Path(filename or "").suffix.casefold()
     original_name = _safe_original_name(filename, extension)
     storage_key = f"{media_type}/{uuid4().hex}{extension}"
-    root = media_root()
-    destination = (root / storage_key).resolve()
-    if root not in destination.parents:
-        raise ValueError("Invalid media storage path")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(data)
+    storage_service.put_bytes(storage_key, data, content_type=canonical_mime)
 
     report = Report(
         source_type=ReportSourceType.IMAGE if media_type == "image" else ReportSourceType.AUDIO,
@@ -122,7 +114,7 @@ def save_media_report(
         return report, asset
     except Exception:
         db.rollback()
-        destination.unlink(missing_ok=True)
+        storage_service.delete_object(storage_key)
         raise
 
 
@@ -134,11 +126,17 @@ def get_media_asset(db: Session, report_id: int, media_type: str | None = None) 
 
 
 def resolve_storage_key(storage_key: str) -> Path:
-    root = media_root()
-    target = (root / storage_key).resolve()
-    if root not in target.parents:
-        raise MediaProcessingError("Stored media path failed the storage-root safety check")
-    return target
+    try:
+        return storage_service.resolve_local_path(storage_key)
+    except storage_service.StorageError as exc:
+        raise MediaProcessingError(str(exc)) from exc
+
+
+def read_media_bytes(storage_key: str) -> bytes:
+    try:
+        return storage_service.get_bytes(storage_key)
+    except storage_service.StorageError as exc:
+        raise MediaProcessingError(str(exc)) from exc
 
 
 def _nexus_client():
@@ -173,10 +171,8 @@ def analyze_image_with_nexus(db: Session, report: Report, asset: MediaAsset) -> 
     model = settings.nexus_vision_model
     if not model:
         raise MediaProcessingError("NEXUS_VISION_MODEL is not configured; set it to a vision-capable model available to your Nexus key")
-    path = resolve_storage_key(asset.storage_key)
-    if not path.is_file():
-        raise MediaProcessingError("Stored image file is missing")
-    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    raw_bytes = read_media_bytes(asset.storage_key)
+    encoded = base64.b64encode(raw_bytes).decode("ascii")
     data_url = f"data:{asset.mime_type};base64,{encoded}"
     client = _nexus_client()
     try:
@@ -327,14 +323,12 @@ def transcribe_audio_with_nexus(db: Session, report: Report, asset: MediaAsset) 
     model = settings.nexus_stt_model
     if not model:
         raise MediaProcessingError("NEXUS_STT_MODEL is not configured; set it to a speech-to-text model available to your Nexus key")
-    path = resolve_storage_key(asset.storage_key)
-    if not path.is_file():
-        raise MediaProcessingError("Stored audio file is missing")
+    raw_bytes = read_media_bytes(asset.storage_key)
     client = _nexus_client()
     try:
         response = client.audio.transcriptions.create(
             model=model,
-            file=(asset.original_filename, path.read_bytes(), asset.mime_type),
+            file=(asset.original_filename, raw_bytes, asset.mime_type),
             response_format="json",
             prompt=TRANSCRIPTION_INSTRUCTIONS,
         )

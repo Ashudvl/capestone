@@ -46,11 +46,44 @@ def create_first_admin() -> int:
         db.close()
 
 
-def main() -> int:
-    if len(sys.argv) != 2 or sys.argv[1] != "create-admin":
-        print("Usage: python -m app.cli create-admin")
+def bootstrap_admin_from_env() -> int:
+    """Idempotently create the initial admin from BOOTSTRAP_ADMIN_* env vars."""
+    secret = (settings.auth_secret_key or "").strip()
+    if len(secret.encode("utf-8")) < 32 or any(marker in secret.upper() for marker in ("REPLACE_WITH", "CHANGE_ME", "YOUR_SECRET")):
+        print("ERROR: AUTH_SECRET_KEY must be set to at least 32 characters before bootstrapping an admin.")
         return 2
-    return create_first_admin()
+    db = SessionLocal()
+    try:
+        existing_admin = db.scalar(select(User).where(User.role == "admin").limit(1))
+        if existing_admin is not None:
+            print(f"Administrator already exists ({existing_admin.email}); skipping bootstrap.")
+            return 0
+        email = (settings.bootstrap_admin_email or "").strip().lower()
+        full_name = (settings.bootstrap_admin_name or "System Administrator").strip()
+        password = settings.bootstrap_admin_password or ""
+        if not email or not password:
+            print("No administrator exists and BOOTSTRAP_ADMIN_EMAIL / BOOTSTRAP_ADMIN_PASSWORD are unset; skipping.")
+            return 0
+        try:
+            user = create_user(
+                db, email=email, full_name=full_name, password=password, role="admin"
+            )
+        except (ValueError, SecurityConfigurationError) as exc:
+            print(f"ERROR: {exc}")
+            return 2
+        print(f"Bootstrapped administrator account for {user.email} (user ID {user.id}).")
+        return 0
+    finally:
+        db.close()
+
+
+def main() -> int:
+    if len(sys.argv) == 2 and sys.argv[1] == "create-admin":
+        return create_first_admin()
+    if len(sys.argv) == 2 and sys.argv[1] == "bootstrap-admin":
+        return bootstrap_admin_from_env()
+    print("Usage: python -m app.cli <create-admin|bootstrap-admin>")
+    return 2
 
 
 if __name__ == "__main__":

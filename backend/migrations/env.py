@@ -42,7 +42,8 @@ def run_migrations_online() -> None:
         return
 
     # Environment settings override the safe placeholder URL in alembic.ini.
-    config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
+    # Prefer DIRECT_DATABASE_URL (non-pooled) for migrations when configured.
+    config.set_main_option("sqlalchemy.url", settings.normalized_direct_database_url.replace("%", "%%"))
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",

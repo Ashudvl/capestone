@@ -1,6 +1,6 @@
 """Situation summaries, audio briefings, shift handovers and map feed."""
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,9 +15,10 @@ from app.schemas.media import (
 )
 from app.services.situation_service import (
     SituationServiceError, create_audio_briefing, create_shift_handover,
-    create_situation_summary, get_audio_artifact, get_audio_path,
+    create_situation_summary, get_audio_artifact, get_audio_bytes, get_audio_path,
     get_handover_summary, get_summary, list_situation_summaries, list_shift_handovers,
 )
+from app.services import storage_service
 
 router = APIRouter(tags=["situation reporting"], dependencies=[Depends(get_current_user)])
 
@@ -110,11 +111,22 @@ def download_audio_briefing(summary_id: int, db: Session = Depends(get_db)):
     artifact = get_audio_artifact(db, summary_id)
     if artifact is None:
         raise HTTPException(status_code=404, detail="No generated audio briefing exists for this summary")
+    filename = f"reliefops-situation-{summary_id}.wav"
+    if not storage_service.is_s3_backend():
+        try:
+            path = get_audio_path(artifact)
+        except SituationServiceError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return FileResponse(path, media_type=artifact.mime_type, filename=filename)
     try:
-        path = get_audio_path(artifact)
+        data = get_audio_bytes(artifact)
     except SituationServiceError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return FileResponse(path, media_type=artifact.mime_type, filename=f"reliefops-situation-{summary_id}.wav")
+    return Response(
+        content=data,
+        media_type=artifact.mime_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post("/shift-handovers", response_model=ShiftHandoverRead, status_code=201)

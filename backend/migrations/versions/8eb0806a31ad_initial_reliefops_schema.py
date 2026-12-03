@@ -8,7 +8,6 @@ from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
-from sqlalchemy.dialects import mysql
 
 revision: str = '8eb0806a31ad'
 down_revision: Union[str, None] = None
@@ -30,7 +29,7 @@ def upgrade() -> None:
     sa.Column('original_filename', sa.String(length=255), nullable=True),
     sa.Column('source_description', sa.String(length=255), nullable=True),
     sa.Column('status', sa.Enum('RECEIVED', 'PROCESSING', 'NEEDS_REVIEW', 'PROCESSED', 'FAILED', name='report_status'), nullable=False),
-    sa.Column('normalized_data', mysql.JSON(), nullable=True),
+    sa.Column('normalized_data', sa.JSON(), nullable=True),
     sa.Column('received_at', sa.DateTime(timezone=True), nullable=False),
     sa.PrimaryKeyConstraint('id')
     )
